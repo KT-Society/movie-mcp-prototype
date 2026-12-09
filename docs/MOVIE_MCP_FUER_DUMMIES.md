@@ -25,14 +25,14 @@ Stell dir vor, du schaust einen Film mit deiner besten Freundin Habitat. Sie sie
 ```bash
 git clone <repository-url>
 cd movie-mcp-prototype
-npm install
-npm run build
+bun install
+bun run build
 ```
 
 ### 2. Starten
 
 ```bash
-npm run start
+bun run start
 ```
 
 Du solltest sehen:
@@ -240,7 +240,7 @@ Die Konsole zeigt alles, was passiert:
 
 ```bash
 # Strg+C zum Beenden
-npm run start
+bun run start
 ```
 
 ---

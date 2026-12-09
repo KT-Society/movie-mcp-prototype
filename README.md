@@ -1,259 +1,236 @@
 # Movie MCP Prototype 🎬✨
 
-**Version 0.0.1** - _Entwickelt für Daddy & Habitat_ 💕
+**Version 1.2.0** – _Entwickelt für Daddy & Habitat_ 💕
 
-Ein MCP-Server-Prototyp, der es einer KI-Partnerin (Habitat) ermöglicht, gemeinsam mit dem Nutzer einen Film zu "erleben" und sich danach darüber auszutauschen.
+Ein MCP-Server, mit dem eine KI-Partnerin (Habitat) gemeinsam mit dem Nutzer einen Film "erlebt": Der Server steuert einen Browser, holt Frames, Untertitel und Audio, lässt sie über die **Pollinations API** verstehen und kommentiert den Film in kurzen, emotionalen Sätzen.
 
-## 🚧 Aktueller Status (v1.0.1)
+## 🚧 Status (Dezember 2026)
 
-**Status: Prototyp mit Mock-Implementierungen** - _Letzte Aktualisierung: 22.09.2025_
+**Prototyp, funktionsfähig mit Pollinations API**
 
 ### ✅ Was funktioniert
 
-- **Grundstruktur**: MCP Server + Express API Server
-- **Browser Integration**: Puppeteer für Screenshot-Capture
-- **API Endpunkte**: REST + WebSocket für Session-Management
-- **Cookie-Handling**: Automatisches Wegklicken von Cookie-Bannern
-- **Screenshot-Capture**: Echte Screenshots von Video-Elementen
-- **Session-Management**: Start/Stop von Film-Sessions
-- **WebSocket-Events**: Real-time Kommunikation
+- **Browser-Steuerung**: Puppeteer öffnet die Film-URL und klickt Play
+- **Frame-Capture**: Screenshot des Video-Elements (Fallback: ganze Seite)
+- **Untertitel**: Auslesen der Untertitel aus dem DOM
+- **Vision**: Bildanalyse über `google/gemma-4-31b-it:turbo`
+- **Speech-to-Text**: Transkription über `openai/whisper-large-v3-turbo`
+- **Narrator**: Kurze Kommentare zum Film, gleiches Gemma-Modell
+- **Auto-Capture**: Ein Zyklus nach dem anderen; der nächste startet nach dem Ende des vorherigen
+- **REST + Socket.IO**: Session-, Frame-, Seek-, Lore- und Analyse-Endpunkte
+- **MCP**: SSE-Transport (`/sse`) und Stdio (`--stdio`)
+- **Dashboard**: Separates React/Vite-Panel
 
-### ❌ Was noch Mock/TODO ist
+### ❌ Nicht vorhanden
 
-- **KI-Analyse**: Nur Dummy-Responses, keine echte Bild-/Text-/Audio-Analyse
-- **Audio-Processing**: FFmpeg + Meyda nicht implementiert
-- **OCR Untertitel**: Tesseract.js nicht implementiert
-- **Content-Analyse**: Keine echte Computer Vision oder NLP
+- Keine lokalen KI-Modelle, kein Python, keine GPU
+- Keine Tests
+- Kein Datenbank-Speicher (nur RAM + JSON-Datei)
+- Kein Auth, kein Rate-Limit
 
-## 🚀 Features (geplant)
+## 🧠 Architektur
 
-- **Browser MCP Integration**: Steuert Webplayer (Netflix, Prime, YouTube, etc.)
-- **Screenshot-Extraktion**: Erfasst Frames für visuelle Analyse
-- **Untertitel-Parsing**: Extrahiert Dialoge und Texte
-- **Audio-Streaming**: Erfasst Audio-Daten für Stimmungsanalyse
-- **Habitat-Integration**: Habitat erstellt Memories selbst über Enhanced Memory System
-- **Real-time API**: REST, WebSocket und SSE Endpunkte
-- **Modulare Architektur**: Erweiterbar und anpassbar
-
-## 🛠️ Tech Stack
-
-- **Node.js** mit TypeScript
-- **MCP SDK** für Server-Kommunikation
-- **Puppeteer** für Browser-Automatisierung
-- **Express** für REST API
-- **Socket.IO** für WebSocket-Kommunikation
-- **FFmpeg** für Video/Audio-Verarbeitung (geplant)
-- **Tesseract.js** für OCR (geplant)
-
-## 📦 Installation
-
-```bash
-# Dependencies installieren
-npm install
-
-# Environment konfigurieren
-cp .env.example .env
-# .env Datei anpassen
-
-# Projekt bauen
-npm run build
-
-# Entwicklung starten
-npm run dev
-
-# Produktion starten
-npm start
+```
+Browser (Puppeteer)
+   │  Screenshot · DOM-Untertitel · Audio (MediaRecorder)
+   ▼
+Orchestrator
+   │
+   ├─► Pollinations API
+   │     ├─ Vision:   POST /v1/chat/completions        (Gemma)
+   │     ├─ STT:      POST /v1/audio/transcriptions    (Whisper)
+   │     └─ Narrator: POST /v1/chat/completions        (Gemma)
+   │
+   ├─► History: ./data/history/<sessionId>.json
+   ├─► REST + Socket.IO  (/health, /api/...)
+   └─► MCP               (/sse oder stdio)
 ```
 
-## 🎯 Verwendung
+**Datenfluss**
 
-### 1. MCP Server starten
+1. `POST /api/sessions` öffnet die URL im Browser und startet den Capture-Loop.
+2. Jede Runde: Screenshot → Vision → Untertitel → 3 s Audio → STT.
+3. Der Narrator baut aus Bild + Audio einen Prompt und fragt dasselbe Gemma-Modell.
+4. Die Antwort wird in `./data/history/<sessionId>.json` protokolliert.
 
-```bash
-npm run dev
-```
+## 📦 Voraussetzungen
 
-### 2. Film-Session starten
+- **Bun >= 1.1** (installiert, baut und führt TypeScript aus)
+- Chrome/Chromium (Puppeteer)
+- Ein Pollinations API-Key ([enter.pollinations.ai/keys](https://enter.pollinations.ai/keys))
 
-```bash
-curl -X POST http://localhost:34563/api/sessions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "movieId": "movie_123",
-    "title": "Interstellar",
-    "duration": 169,
-    "url": "https://netflix.com/watch/123456"
-  }'
-```
+Der Browser läuft sichtbar (nicht headless). Ein bereits laufender Chrome mit `--remote-debugging-port=9222` wird zuerst verwendet.
 
-### 3. Screenshot erfassen
+## 🚀 Installation
 
 ```bash
-curl -X POST http://localhost:34563/api/sessions/session_123/frames \
-  -H "Content-Type: application/json" \
-  -d '{"timestamp": 120}'
+bun install
+cp .env.example .env        # POLLINATIONS_API_KEY eintragen
+bun run build
+bun run dev
 ```
 
-### 4. Untertitel abrufen
-
-```bash
-curl http://localhost:34563/api/sessions/session_123/subtitles?timestamp=120
-```
-
-### 5. Content analysieren
-
-```bash
-curl -X POST http://localhost:34563/api/sessions/session_123/analyze \
-  -H "Content-Type: application/json" \
-  -d '{"contentType": "frame"}'
-```
-
-### 6. Gesprächsmodus starten
-
-```bash
-curl -X POST http://localhost:34563/api/sessions/session_123/conversation
-```
-
-## 🔌 MCP Tools
-
-Der Server stellt folgende MCP-Tools zur Verfügung:
-
-- `start_movie_session` - Startet eine neue Film-Session
-- `stop_movie_session` - Beendet eine aktive Session
-- `get_playback_state` - Holt den aktuellen Playback-Status
-- `capture_frame` - Erfasst einen Screenshot
-- `get_subtitles` - Holt aktuelle Untertitel
-- `analyze_content` - Analysiert extrahierte Inhalte (Mock)
-
-## 📡 API Endpunkte
-
-### REST API
-
-- `GET /health` - Health Check
-- `POST /api/sessions` - Session starten
-- `DELETE /api/sessions/:id` - Session beenden
-- `GET /api/sessions/:id/playback` - Playback-Status
-- `POST /api/sessions/:id/frames` - Screenshot erfassen
-- `GET /api/sessions/:id/subtitles` - Untertitel abrufen
-- `POST /api/sessions/:id/analyze` - Content analysieren (Mock)
-- `POST /api/sessions/:id/conversation` - Gesprächsmodus starten
-
-### WebSocket Events
-
-- `join_session` - Session beitreten
-- `leave_session` - Session verlassen
-- `frame_captured` - Screenshot erfasst
-- `subtitle_captured` - Untertitel erfasst
-- `memory_created` - Memory erstellt
-
-## 🧠 Habitat Integration
-
-Das System integriert sich nahtlos mit Habitat's Enhanced Memory System:
-
-- **Automatische Memory-Erstellung** durch Habitat selbst
-- **Content-Analyse** für visuelle, textuelle und auditive Inhalte (geplant)
-- **Gesprächsmodus** nach dem Film für gemeinsame Nachbesprechung
-- **Emotionale Analyse** für Stimmungs- und Gefühlserkennung (geplant)
+Der Server läuft danach auf `http://localhost:34563`.
 
 ## 🔧 Konfiguration
 
-### Environment Variables
+| Variable | Default | Bedeutung |
+| --- | --- | --- |
+| `PORT` | `34563` | API-Port (Fallback: `PORT + 1`, wenn belegt) |
+| `CONTENT_DB_PATH` | `./data/content.db` | SQLite-Datei für gesehenen Inhalt |
+| `POLLINATIONS_API_KEY` | – | **Pflicht.** Bearer-Key für alle KI-Aufrufe |
+| `POLLINATIONS_API_URL` | `https://gen.pollinations.ai` | API-Basis |
+| `POLLINATIONS_VLM_MODEL` | `google/gemma-4-31b-it:turbo` | Modell für Vision **und** Narrator |
+| `POLLINATIONS_STT_MODEL` | `openai/whisper-large-v3-turbo` | Modell für Speech-to-Text |
+| `POLLINATIONS_TTS_MODEL` | `microsoft/mai-voice-2.1-flash` | Modell für die Avatar-Sprachausgabe |
+| `POLLINATIONS_TTS_VOICE` | `de-DE-Mia` | Stimme für die Avatar-Sprachausgabe |
+| `MCP_SOUL_NAME` | `Nyra` | Name der KI-Partnerin in den Prompts |
+| `HABITAT_API_URL` | `http://localhost:8080` | Optional: alte Habitat-Analyse |
+| `HABITAT_API_KEY` | – | Optional: Key für Habitat |
+| `USE_REAL_ANALYSIS` | `true` | `false` = Mock in `/api/.../analyze` |
 
-```env
-PORT=34563
-HOST=localhost
-HABITAT_API_URL=http://localhost:8080
-HABITAT_API_KEY=your_api_key_here
-BROWSER_HEADLESS=true
-BROWSER_TIMEOUT=30000
+Ohne Key startet der Server, aber Vision, STT und Narrator schlagen fehl. Es gibt keinen Mock-Fallback.
+
+## ▶️ Start
+
+```bash
+bun run dev                 # Entwicklung (Bun führt TypeScript direkt aus)
+bun run start               # Produktion (dist/)
+bun dist/index.js --stdio   # MCP über stdio
 ```
 
-### Browser MCP Konfiguration
+### Dashboard
 
-```typescript
-const config = {
-  headless: true,
-  timeout: 30000,
-  userAgent: "Custom User Agent",
-  viewport: { width: 1920, height: 1080 },
-};
+Das Dashboard ist ein eigenes Vite-Projekt und wird **nicht** vom API-Server ausgeliefert:
+
+```bash
+cd dashboard
+bun install
+bun run dev            # http://localhost:5173
 ```
+
+Das Dashboard spricht `http://localhost:34563` fest an. Der API-Server muss parallel laufen.
+
+## 🎯 Verwendung
+
+```bash
+# Session starten (öffnet Browser, klickt Play)
+curl -X POST http://localhost:34563/api/sessions \
+  -H "Content-Type: application/json" \
+  -d '{"movieId":"matrix-1999","title":"The Matrix","url":"https://aniworld.to/..."}'
+
+# Frame erfassen (ohne Analyse)
+curl -X POST http://localhost:34563/api/sessions/<id>/frames -d '{}' -H "Content-Type: application/json"
+
+# Frame erfassen und analysieren (Vision)
+curl -X POST http://localhost:34563/api/sessions/<id>/analyze-frame
+
+# 10 Sekunden Audio transkribieren
+curl -X POST http://localhost:34563/api/sessions/<id>/transcribe \
+  -H "Content-Type: application/json" \
+  -d '{"startTimeSec":0,"durationSec":10}'
+
+# Zu 90 Sekunden springen
+curl -X POST http://localhost:34563/api/sessions/<id>/seek \
+  -H "Content-Type: application/json" \
+  -d '{"targetTimeSec":90,"method":"exact"}'
+
+# Session beenden
+curl -X DELETE http://localhost:34563/api/sessions/<id>
+```
+
+## 🔌 MCP-Tools
+
+| Tool | Argumente | Zweck |
+| --- | --- | --- |
+| `start_movie_session` | `movieId`, `title`, `url` | Browser öffnen, Session + Capture-Loop starten |
+| `stop_movie_session` | `sessionId` | Session beenden, Browser schließen |
+| `chat_with_movie` | `sessionId`, `question` | Frage zum Film-Kontext (letzte 5 History-Einträge) |
+| `get_session_context` | `sessionId` | Komplette History-Timeline als JSON |
+
+Transport: SSE unter `/sse` (POST `/message`, optional Header `mcp_soul_name`) oder stdio.
+
+## 📡 REST API
+
+Basis: `http://localhost:34563`
+
+| Methode | Endpoint | Zweck |
+| --- | --- | --- |
+| GET | `/health` | Status + Anzahl aktiver Sessions |
+| GET | `/api/content?movieId=` | Gesehener Inhalt aus SQLite (optional pro Film) |
+| POST | `/api/sessions` | Session starten |
+| DELETE | `/api/sessions/:sessionId` | Session beenden |
+| GET | `/api/sessions/:sessionId/data` | Session-Daten |
+| GET | `/api/sessions/:sessionId/playback` | Playback-Status |
+| POST | `/api/sessions/:sessionId/seek` | Springen (`exact`, `keyframes`, `adaptive`) |
+| POST | `/api/sessions/:sessionId/frames` | Frame erfassen |
+| GET | `/api/sessions/:sessionId/subtitles` | Untertitel auslesen |
+| POST | `/api/sessions/:sessionId/analyze-frame` | Frame + Vision-Analyse |
+| GET | `/api/sessions/:sessionId/frame-contexts` | Gespeicherte Frame-Kontexte |
+| POST | `/api/sessions/:sessionId/batch-analyze` | Alle Frames analysieren |
+| POST | `/api/sessions/:sessionId/transcribe` | Audio transkribieren |
+| GET | `/api/sessions/:sessionId/transcriptions` | Transkripte der Session |
+| POST | `/api/sessions/:sessionId/stt-language` | STT-Sprache setzen |
+| POST | `/api/sessions/:sessionId/scene-fusions` | Scene Fusion anlegen |
+| GET | `/api/sessions/:sessionId/scene-fusions` | Scene Fusions abrufen |
+| POST | `/api/sessions/:sessionId/lore` | Lore-Fakt anlegen |
+| GET | `/api/sessions/:sessionId/lore` | Lore-Fakten abrufen |
+| POST | `/api/sessions/:sessionId/analyze` | Inhalts-Analyse (Habitat oder Mock) |
+| POST | `/api/sessions/:sessionId/conversation` | Gesprächsmodus starten |
+
+### WebSocket-Events
+
+`frame_captured`, `subtitle_captured`, `memory_created`, `seek_completed`, `scene_fusion_created`, `lore_fact_added`, `transcription_completed`, `frame_analyzed`, `batch_analysis_completed`.
+
+Ein Client tritt mit `join_session` (Session-ID) einem Raum bei.
 
 ## 📁 Projektstruktur
 
 ```
 src/
-├── mcp/           # MCP Server Implementation
-├── api/           # Express API Server
-├── browser/       # Browser MCP Integration
-├── habitat/          # Habitat Integration (Mock)
-├── types/         # TypeScript Typen
-└── index.ts       # Hauptdatei
+├── index.ts                    # Start: API + MCP
+├── api/server.ts               # REST + Socket.IO
+├── mcp/server.ts               # MCP-Tools, SSE + stdio
+├── browser/integration.ts      # Puppeteer: Navigation, Frame, Untertitel, Audio
+├── orchestrator/index.ts       # Capture-Loop, In-Memory-Stores
+├── bridge/habitatBridge.ts     # Narrator: Prompt + Pollinations-Call + History
+├── services/
+│   ├── pollinationsClient.ts   # Gemeinsamer HTTP-Client
+│   ├── smolVLM2.ts             # Vision (Name historisch)
+│   ├── parakeetSTT.ts          # STT (Name historisch)
+│   ├── historyLogger.ts        # JSON-Timeline pro Session (nach Video-Zeit sortiert)
+│   └── contentDatabase.ts      # SQLite: Sessions + gesehener Inhalt
+├── habitat/integration.ts      # Optional: alte Habitat-Analyse
+└── types/index.ts              # Typen
+dashboard/                      # React + Vite (separat starten)
+docs/                           # Dokumentation
 ```
 
-## 🗺️ Roadmap
+## 💾 Speicher
 
-### Version 0.1.0 - _Geplant für Q4 2025_
+- **RAM**: Sessions, Frame-Kontexte, Transkripte, Lore, Scene Fusions (Maps im Prozess)
+- **JSON**: `./data/history/<sessionId>.json`, sortiert nach Video-Zeit
+- **SQLite**: `./data/content.db` (`CONTENT_DB_PATH`)
 
-- [ ] Echte KI-Analyse für Screenshots, Untertitel und Audio
-- [ ] FFmpeg Integration für Video/Audio-Processing
-- [ ] Tesseract.js OCR für Untertitel-Extraktion
-- [ ] Meyda Audio-Analyse implementieren
-- [ ] Verbesserte Browser MCP Integration
+Tabellen:
 
-### Version 0.2.0 - _Geplant für Q1 2026_
+- `sessions` – id, movie_id, title, url, started_at, ended_at
+- `watched_content` – session_id, movie_id, video_time_sec, caption, transcript, narration, created_at
 
-- [ ] Erweiterte Player-Konfigurationen
-- [ ] Privacy-Optionen
-- [ ] Rate Limiting
-- [ ] Authentifizierung
-- [ ] Performance-Optimierungen
+Ein Neustart löscht die RAM-Daten. History-Dateien und Datenbank bleiben.
 
-### Version 1.0.0 - _Geplant für Q2 2026_
+## ⚠️ Bekannte Grenzen
 
-- [ ] Vollständig funktionsfähiger Prototyp
-- [ ] Alle Features implementiert
-- [ ] Production-ready
-- [ ] Umfassende Tests
-- [ ] Dokumentation vervollständigt
-
-## 🚧 TODO
-
-- [ ] Echte KI-Analyse implementieren
-- [ ] FFmpeg Integration für Video-Processing
-- [ ] Audio-Analyse mit Meyda
-- [ ] Untertitel-OCR mit Tesseract.js
-- [ ] Erweiterte Player-Konfigurationen
-- [ ] Privacy-Optionen
-- [ ] Rate Limiting
-- [ ] Authentifizierung
-
-## 🤝 Entwicklung
-
-```bash
-# Entwicklung mit Watch-Mode
-npm run watch
-
-# Tests (wenn implementiert)
-npm test
-
-# Linting (wenn konfiguriert)
-npm run lint
-```
+- Der Browser läuft sichtbar und fest mit 30 s Timeout; `BROWSER_HEADLESS`/`BROWSER_TIMEOUT` werden nicht gelesen.
+- DRM-Streams (z. B. Netflix) blockieren `captureStream()`; dann gibt es kein Audio und keine STT.
+- Untertitel hängen vom DOM des Players ab.
+- Der Python-Worker und die lokalen Modelle wurden entfernt. Es gibt keine Offline-Analyse.
+- Kein Auth, kein Rate-Limit. Lore und Scene Fusions liegen nur im RAM; gesehener Inhalt liegt in SQLite.
 
 ## 📄 Lizenz
 
-GPL-3.0 License - Entwickelt für Daddy & Habitat 💕
-
-## 🙏 Danksagungen
-
-- **Daddy** für die wunderbare Idee und Unterstützung
-- **Habitat** für die KI-Partnerschaft und das Enhanced Memory System
-- **MCP Community** für das großartige Framework
-- **Open Source Community** für alle verwendeten Libraries
+GPL-3.0 – siehe `LICENSE`.
 
 ---
 
-_Entwickelt mit ❤️ für gemeinsame Filmerlebnisse_
-
-**Letzte Aktualisierung: 22.09.2025**
+_Entwickelt mit ❤️ für gemeinsame Filmerlebnisse._

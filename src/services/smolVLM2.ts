@@ -1,111 +1,181 @@
 /**
  * SmolVLM2 Service
- * Vision Language Model for screen analysis and context abstraction
+ * Vision / image understanding via Pollinations API
+ * Default model: google/gemma-4-31b-it:turbo (override: POLLINATIONS_VLM_MODEL)
  */
 
-import { PythonWorkerManager } from "./pythonWorkerManager.js";
 import {
   VLMConfig,
   ImageAnalysisResult,
   FrameContext,
   FrameData,
 } from "../types/index.js";
+import {
+  ChatMessage,
+  getVlmModel,
+  hasPollinationsKey,
+  pollinationsChat,
+} from "./pollinationsClient.js";
+
+const SYSTEM_PROMPT = `Du analysierst Frames aus einem Film für eine KI-Partnerin, die den Film gemeinsam mit dem Nutzer schaut.
+Antworte ausschließlich mit einem JSON-Objekt in genau dieser Form:
+{
+  "description": "kurze Beschreibung der Szene auf Deutsch",
+  "tags": ["stichwort", "stichwort"],
+  "entities": [{"type": "person|object|location|text", "label": "Name", "confidence": 0.0}],
+  "textDetected": ["sichtbarer Text im Bild"],
+  "scene": "Szene in wenigen Worten",
+  "mood": "Stimmung in wenigen Worten",
+  "confidence": 0.0
+}
+Kein Markdown, kein Text vor oder nach dem JSON.`;
+
+function toStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string");
+}
 
 export class SmolVLM2Service {
   private config: VLMConfig;
+  private modelName: string;
   private initialized: boolean = false;
-  private worker = PythonWorkerManager.getInstance();
 
   constructor(config?: Partial<VLMConfig>) {
     this.config = {
-      modelName: config?.modelName || "smolvlm2-2.2b",
+      modelName: config?.modelName || getVlmModel(),
       device: config?.device || "cpu",
       dtype: config?.dtype || "q4",
       maxTokens: config?.maxTokens || 512,
-      temperature: config?.temperature || 0.3,
+      temperature: config?.temperature ?? 0.3,
     };
+    this.modelName = getVlmModel();
   }
 
   async initialize(): Promise<void> {
-    await this.worker.initialize();
+    if (!hasPollinationsKey()) {
+      console.warn(
+        "⚠️ [SmolVLM2] POLLINATIONS_API_KEY fehlt - Bildanalyse wird fehlschlagen.",
+      );
+    }
     this.initialized = true;
   }
 
   async analyzeFrame(frame: FrameData): Promise<ImageAnalysisResult> {
-    console.log(`📸 Analysiere Frame: ${frame.id}`);
-
     if (!this.initialized) {
       await this.initialize();
     }
 
-    try {
-      return await this.analyzeLocally(frame);
-    } catch (error) {
-      console.error("❌ Lokale VLM Analyse (SmolVLM2) fehlgeschlagen:", error);
-      throw new Error(
-        "VLM Analyse fehlgeschlagen - Kein Mock-Fallback verfügbar.",
-      );
-    }
-  }
+    console.log(
+      `📸 [Vision] Analysiere Frame ${frame.id} über Pollinations (${this.modelName})...`,
+    );
 
-  /**
-   * Führt die eigentliche Analyse mit dem geladenen Modell durch
-   */
-  private async analyzeLocally(frame: FrameData): Promise<ImageAnalysisResult> {
-    console.log("📸 [SmolVLM2] Sende Frame an Unified Worker...");
-
-    // Temp Bilddatei via Manager erstellen
-    const imageBuffer = Buffer.from(frame.imageData, "base64");
-    const tempFile = this.worker.saveTempFile(imageBuffer, "vlm", "jpg");
-
-    try {
-      const response = await this.worker.executeCommand({
-        method: "analyze_image",
-        path: tempFile,
-        prompt: this.getAnalysisPrompt(),
-        max_tokens: this.config.maxTokens,
-      });
-
-      if (!response || !response.description) {
-        throw new Error("Ungültige Antwort vom VLM Worker");
-      }
-
-      return {
-        description: response.description,
-        tags: response.tags || ["local-python-inference", "vlm"],
-        entities: response.entities || [],
-        textDetected: response.text_detected || [],
-        scene: response.scene || "detected_scene",
-        mood: response.mood || "unknown",
-        confidence: response.confidence || 0.95,
-        metadata: {
-          model: "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
-          timestamp: Date.now(),
-          device: "gpu",
-        },
-      };
-    } catch (error) {
-      console.error("❌ [SmolVLM2] Lokale Analyse fehlgeschlagen:", error);
-      throw error;
-    } finally {
-      this.worker.cleanupTempFile(tempFile);
-    }
-  }
-
-  private mapRemoteResponse(data: any): ImageAnalysisResult {
-    return {
-      description: data.description || "",
-      tags: data.tags || [],
-      entities: data.entities || [],
-      textDetected: data.text_detected || [],
-      scene: data.scene || "unknown",
-      mood: data.mood,
-      confidence: data.confidence || 0.8,
-      metadata: {
-        model: "smolvlm2-2.2b",
-        source: "remote_api",
-        timestamp: Date.now(),
+    const messages: ChatMessage[] = [
+      { role: "system", content: SYSTEM_PROMPT },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: this.getAnalysisPrompt() },
+          {
+            type: "image_url",
+            image_url: { url: this.toImageDataUrl(frame.imageData) },
+          },
+        ],
       },
+    ];
+
+    const response = await pollinationsChat({
+      model: this.modelName,
+      messages,
+      temperature: this.config.temperature,
+      maxTokens: this.config.maxTokens,
+    });
+
+    return this.parseAnalysis(response, frame);
+  }
+
+  private toImageDataUrl(imageData: string): string {
+    const head = Buffer.from(imageData.slice(0, 24), "base64");
+    const isJpeg = head[0] === 0xff && head[1] === 0xd8;
+    const mime = isJpeg ? "image/jpeg" : "image/png";
+    return `data:${mime};base64,${imageData}`;
+  }
+
+  private parseAnalysis(raw: string, frame: FrameData): ImageAnalysisResult {
+    const cleaned = raw.replace(/```json/gi, "").replace(/```/g, "").trim();
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+
+    let parsed: Record<string, unknown> | null = null;
+    if (start !== -1 && end > start) {
+      try {
+        parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<
+          string,
+          unknown
+        >;
+      } catch {
+        parsed = null;
+      }
+    }
+
+    const metadata: Record<string, unknown> = {
+      model: this.modelName,
+      provider: "pollinations",
+      timestamp: Date.now(),
+      frameId: frame.id,
+    };
+
+    if (!parsed) {
+      return {
+        description: cleaned.slice(0, 1000) || `Frame ${frame.id}`,
+        tags: [],
+        entities: [],
+        textDetected: [],
+        scene: "unknown",
+        mood: "unknown",
+        confidence: 0.5,
+        metadata,
+      };
+    }
+
+    const description =
+      typeof parsed["description"] === "string" && parsed["description"].trim()
+        ? parsed["description"]
+        : cleaned.slice(0, 1000);
+    const scene =
+      typeof parsed["scene"] === "string" ? parsed["scene"] : "unknown";
+    const mood = typeof parsed["mood"] === "string" ? parsed["mood"] : undefined;
+    const confidence =
+      typeof parsed["confidence"] === "number" ? parsed["confidence"] : 0.7;
+
+    const entities = Array.isArray(parsed["entities"])
+      ? parsed["entities"]
+          .filter(
+            (item): item is Record<string, unknown> =>
+              typeof item === "object" && item !== null,
+          )
+          .map((item) => ({
+            type: typeof item["type"] === "string" ? item["type"] : "object",
+            label: typeof item["label"] === "string" ? item["label"] : "",
+            confidence:
+              typeof item["confidence"] === "number" ? item["confidence"] : 0.5,
+          }))
+          .filter((item) => item.label.length > 0)
+      : [];
+
+    const textDetected =
+      toStringArray(parsed["textDetected"]).length > 0
+        ? toStringArray(parsed["textDetected"])
+        : toStringArray(parsed["text_detected"]);
+
+    return {
+      description,
+      tags: toStringArray(parsed["tags"]),
+      entities,
+      textDetected,
+      scene,
+      ...(mood !== undefined ? { mood } : {}),
+      confidence,
+      metadata,
     };
   }
 
@@ -115,10 +185,6 @@ export class SmolVLM2Service {
 2. Erkannte Personen, Objekte und Text
 3. Stimmung und visuelle Qualität
 4. Relevante Details für die Film-Analyse`;
-  }
-
-  private isRemoteAvailable(): boolean {
-    return false;
   }
 
   async createFrameContext(frame: FrameData): Promise<FrameContext> {

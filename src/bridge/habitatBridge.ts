@@ -7,6 +7,11 @@ import { Orchestrator } from "../orchestrator/index.js";
 import { ParakeetSTTService } from "../services/parakeetSTT.js";
 import { SmolVLM2Service } from "../services/smolVLM2.js";
 import { HistoryLogger } from "../services/historyLogger.js";
+import { ContentDatabase } from "../services/contentDatabase.js";
+import {
+  getVlmModel,
+  pollinationsChat,
+} from "../services/pollinationsClient.js";
 import {
   MovieSession,
   FrameData,
@@ -16,7 +21,6 @@ import {
 } from "../types/index.js";
 
 export interface NarratorConfig {
-  openRouterKey?: string | undefined;
   analysisModel: string;
   soulName: string;
   temperature: number;
@@ -51,14 +55,14 @@ export class NarratorBridge {
     this.orchestrator = orchestrator;
     this.sttService = orchestrator.sttService;
     this.vlmService = orchestrator.vlmService;
-    this.historyLogger = new HistoryLogger();
+    this.historyLogger = new HistoryLogger(
+      "./data/history",
+      new ContentDatabase(),
+    );
 
     this.config = {
-      openRouterKey: config?.openRouterKey || process.env.OPENROUTER_API_KEY,
-      analysisModel:
-        config?.analysisModel ||
-        process.env.MOVIE_ANALYSIS_MODEL ||
-        "google/gemini-2.0-flash-001",
+      // Gleiches Modell wie die Vision-Analyse
+      analysisModel: config?.analysisModel || getVlmModel(),
       soulName: config?.soulName || process.env.MCP_SOUL_NAME || "Nyra",
       temperature: config?.temperature ?? 0.7,
       maxTokens: config?.maxTokens ?? 1024,
@@ -81,7 +85,12 @@ export class NarratorBridge {
       transcriptions: [],
     });
 
-    this.historyLogger.startSession(session.id);
+    const meta = session as unknown as { title?: string; url?: string };
+    this.historyLogger.startSession(session.id, {
+      movieId: session.movieId,
+      ...(meta.title !== undefined ? { title: meta.title } : {}),
+      ...(meta.url !== undefined ? { url: meta.url } : {}),
+    });
 
     // Starte automatischen Loop im Orchestrator
     await this.orchestrator.startAutoCapture(session);
@@ -119,13 +128,14 @@ export class NarratorBridge {
 Timeline:
 ${timeline || "Keine Informationen verfügbar."}`;
 
-      // Call OpenRouter
-      const report = await this.sendToOpenRouter(prompt);
+      // Call Pollinations (gleiches Modell wie Vision)
+      const report = await this.sendToModel(prompt);
 
       // LOGGE IN DIE JSON MATRIX
       await this.historyLogger.logEntry({
         timestamp: Date.now(),
         relativeTime: data.frame ? this.formatTime(data.frame.timestamp) : "00:00",
+        ...(data.frame !== undefined ? { videoTimeSec: data.frame.timestamp } : {}),
         soulName: this.config.soulName,
         vision: data.frame?.analysis.description || "",
         audio: data.transcription?.text || "",
@@ -140,47 +150,49 @@ ${timeline || "Keine Informationen verfügbar."}`;
   }
 
   /**
-   * Sende Anfrage an OpenRouter
+   * Sende Anfrage an Pollinations (gleiches Modell wie Vision)
    */
-  private async sendToOpenRouter(prompt: string): Promise<LLMResponse> {
-    if (!this.config.openRouterKey) {
-      throw new Error("Kein OpenRouter API-Key verfügbar.");
-    }
-
-    const axios = (await import("axios")).default;
-    const response = await axios.post(
-      "https://openrouter.ai/api/v1/chat/completions",
-      {
-        model: this.config.analysisModel,
-        messages: [
-          {
-            role: "system",
-            content: `Du bist der emotionale Partner von ${this.config.soulName}. Ihr schaut zusammen einen Film. Deine Kommentare sind kurz, emotional und menschlich.`,
-          },
-          { role: "user", content: prompt },
-        ],
-        temperature: this.config.temperature,
-        max_tokens: this.config.maxTokens,
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${this.config.openRouterKey}`,
-          "HTTP-Referer": "http://localhost:34563",
-          "X-Title": "Movie MCP Narrator",
+  private async sendToModel(prompt: string): Promise<LLMResponse> {
+    const text = await pollinationsChat({
+      model: this.config.analysisModel,
+      messages: [
+        {
+          role: "system",
+          content: `Du bist der emotionale Partner von ${this.config.soulName}. Ihr schaut zusammen einen Film. Deine Kommentare sind kurz, emotional und menschlich.`,
         },
-        timeout: 30000,
-      }
-    );
+        { role: "user", content: prompt },
+      ],
+      temperature: this.config.temperature,
+      maxTokens: this.config.maxTokens,
+    });
 
-    return {
-      text: response.data.choices[0].message.content,
-    };
+    return { text };
   }
 
   private formatTime(seconds: number): string {
     const mins = Math.floor(seconds / 60);
     const secs = Math.floor(seconds % 60);
     return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+  }
+
+  /**
+   * Beendet Loop und Session (Storage bleibt erhalten)
+   */
+  async endSession(sessionId: string): Promise<void> {
+    this.orchestrator.stopAutoCapture(sessionId);
+    this.sessionContext.delete(sessionId);
+    this.historyLogger.endSession(sessionId);
+  }
+
+  /**
+   * Gesehener Inhalt aus der SQL-Datenbank
+   */
+  listWatchedContent(movieId?: string) {
+    return this.historyLogger.listWatchedContent(movieId);
+  }
+
+  listWatchedSessions() {
+    return this.historyLogger.listWatchedSessions();
   }
 
   /**
@@ -197,7 +209,7 @@ ${timeline || "Keine Informationen verfügbar."}`;
     const history = this.historyLogger.getHistory(sessionId);
     const context = history ? JSON.stringify(history.timeline.slice(-5)) : "Kein Kontext";
     
-    return this.sendToOpenRouter(`Frage von ${this.config.soulName}: "${query}"\n\nKontext aus dem Film:\n${context}`);
+    return this.sendToModel(`Frage von ${this.config.soulName}: "${query}"\n\nKontext aus dem Film:\n${context}`);
   }
 }
 

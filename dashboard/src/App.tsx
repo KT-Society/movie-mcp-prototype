@@ -1,7 +1,10 @@
-import { useState, useEffect } from 'react'
+import { lazy, Suspense, useState, useEffect } from 'react'
 import axios from 'axios'
 import { io, Socket } from 'socket.io-client'
 import './index.css'
+
+// three.js is heavy: load the avatar only when its tab is opened.
+const AvatarStage = lazy(() => import('./avatar/AvatarStage'))
 
 // Types
 interface Session {
@@ -109,7 +112,6 @@ function App() {
   const [frameAnalysis, setFrameAnalysis] = useState<Record<string, FrameAnalysis>>({})
   const [newLoreCategory, setNewLoreCategory] = useState<LoreFact['category']>('character')
   const [newLoreFact, setNewLoreFact] = useState('')
-  const [analysisModel, setAnalysisModel] = useState('google/gemini-2.5-flash-preview')
 
   // Connect to WebSocket
   useEffect(() => {
@@ -140,13 +142,6 @@ function App() {
 
     socket.on('transcription_completed', (data: { sessionId: string; result: Transcription }) => {
       setTranscriptions(prev => [...prev, data.result])
-    })
-
-    // Get initial config
-    api.get('/health').then(res => {
-      if (res.data.config) {
-        setAnalysisModel(res.data.config.analysisModel)
-      }
     })
 
     return () => {
@@ -289,15 +284,6 @@ function App() {
     }
   }
 
-  const updateConfig = async (model: string) => {
-    try {
-      setAnalysisModel(model)
-      await api.post('/api/config', { analysisModel: model })
-    } catch (err) {
-      console.error('Failed to update config:', err)
-    }
-  }
-
   const formatTime = (seconds: number): string => {
     const mins = Math.floor(seconds / 60)
     const secs = Math.floor(seconds % 60)
@@ -332,6 +318,10 @@ function App() {
           <div className={`nav-item ${activeTab === 'session' ? 'active' : ''}`} onClick={() => setActiveTab('session')}>
             <span className="nav-icon">🎮</span>
             Session
+          </div>
+          <div className={`nav-item ${activeTab === 'avatar' ? 'active' : ''}`} onClick={() => setActiveTab('avatar')}>
+            <span className="nav-icon">🧑</span>
+            Avatar
           </div>
           <div className={`nav-item ${activeTab === 'frames' ? 'active' : ''}`} onClick={() => setActiveTab('frames')}>
             <span className="nav-icon">📸</span>
@@ -537,6 +527,28 @@ function App() {
                 </div>
               </div>
             )}
+          </>
+        )}
+
+        {/* Avatar Tab */}
+        {activeTab === 'avatar' && (
+          <>
+            <div className="page-header">
+              <h1 className="page-title">🧑 Avatar</h1>
+              <p className="page-subtitle">Der drei.js GNM-Kopf aus packages/threejs-talking-avatar</p>
+            </div>
+            <Suspense
+              fallback={
+                <div className="card">
+                  <div className="empty-state">
+                    <div className="empty-icon">🧑</div>
+                    <div className="empty-text">Avatar wird geladen …</div>
+                  </div>
+                </div>
+              }
+            >
+              <AvatarStage soulName="Nyra" />
+            </Suspense>
           </>
         )}
 
@@ -823,35 +835,10 @@ function App() {
 
             <div className="card">
               <div className="card-header">
-                <h2 className="card-title">🤖 Synthese-Modell (OpenRouter)</h2>
-              </div>
-              <div className="form-group">
-                <label className="form-label">Modell wählen</label>
-                <select 
-                  className="form-input" 
-                  value={analysisModel}
-                  onChange={(e) => updateConfig(e.target.value)}
-                >
-                  <option value="google/gemini-2.5-flash-preview">⚡ Google Gemini 2.5 Flash (Empfohlen)</option>
-                  <option value="google/gemini-2.5-pro-preview">🧠 Google Gemini 2.5 Pro</option>
-                  <option value="anthropic/claude-sonnet-4-5">🎭 Anthropic Claude Sonnet 4.5</option>
-                  <option value="anthropic/claude-haiku-3-5">🐦 Anthropic Claude Haiku 3.5</option>
-                  <option value="openai/gpt-4.1">🟢 OpenAI GPT-4.1</option>
-                  <option value="openai/gpt-4.1-mini">🟩 OpenAI GPT-4.1 Mini</option>
-                  <option value="meta-llama/llama-4-maverick">🦙 Llama 4 Maverick</option>
-                </select>
-                <p style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', marginTop: '0.5rem' }}>
-                  Nur für Text-Synthese (Zeitlinie → Narrative). Vision & Audio laufen lokal via SmolVLM2 + Parakeet. 🔥
-                </p>
-              </div>
-            </div>
-
-            <div className="card">
-              <div className="card-header">
                 <h2 className="card-title">🔑 API Keys</h2>
               </div>
               <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
-                Der <strong>OPENROUTER_API_KEY</strong> wird aus der <code>.env</code> Datei geladen.
+                Der <strong>POLLINATIONS_API_KEY</strong> wird aus der <code>.env</code> Datei geladen.
               </p>
             </div>
           </>
