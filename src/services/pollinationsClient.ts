@@ -6,6 +6,7 @@
  * Used for:
  * - Vision / image understanding via /v1/chat/completions (image_url input)
  * - Speech-to-text via /v1/audio/transcriptions (multipart form data)
+ * - Text-to-speech via /audio/{text} (avatar voice)
  */
 
 export interface ChatTextPart {
@@ -60,6 +61,8 @@ interface ChatCompletionResponse {
 }
 
 export const DEFAULT_VLM_MODEL = "google/gemma-4-31b-it:turbo";
+export const DEFAULT_TTS_MODEL = "microsoft/mai-voice-2.1-flash";
+export const DEFAULT_TTS_VOICE = "de-DE-Mia";
 
 /**
  * Model for vision analysis and for the narrator.
@@ -67,6 +70,14 @@ export const DEFAULT_VLM_MODEL = "google/gemma-4-31b-it:turbo";
  */
 export function getVlmModel(): string {
   return process.env.POLLINATIONS_VLM_MODEL || DEFAULT_VLM_MODEL;
+}
+
+export function getTtsModel(): string {
+  return process.env.POLLINATIONS_TTS_MODEL || DEFAULT_TTS_MODEL;
+}
+
+export function getTtsVoice(): string {
+  return process.env.POLLINATIONS_TTS_VOICE || DEFAULT_TTS_VOICE;
 }
 
 export function pollinationsApiBase(): string {
@@ -124,6 +135,63 @@ export async function pollinationsChat(request: ChatRequest): Promise<string> {
     throw new Error("Pollinations Chat lieferte eine leere Antwort.");
   }
   return content;
+}
+
+export interface SpeechOptions {
+  model?: string;
+  voice?: string;
+  responseFormat?: "mp3" | "wav" | "opus" | "aac" | "flac" | "pcm";
+}
+
+export interface SpeechAudio {
+  audio: Buffer;
+  contentType: string;
+}
+
+/**
+ * Text-to-speech via the simple URL endpoint: GET /audio/{text}.
+ * Default model: microsoft/mai-voice-2.1-flash, default voice: de-DE-Mia.
+ */
+export async function pollinationsSpeech(
+  text: string,
+  options: SpeechOptions = {},
+): Promise<SpeechAudio> {
+  const key = getPollinationsKey();
+  if (!key) {
+    throw new Error(
+      "POLLINATIONS_API_KEY fehlt. Setze den Key in der Umgebung.",
+    );
+  }
+
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error("Kein Text für die Sprachausgabe.");
+  }
+
+  const url = new URL(`${pollinationsApiBase()}/audio/${encodeURIComponent(trimmed)}`);
+  url.searchParams.set("model", options.model ?? getTtsModel());
+  url.searchParams.set("voice", options.voice ?? getTtsVoice());
+  url.searchParams.set("response_format", options.responseFormat ?? "mp3");
+
+  const res = await fetch(url, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${key}` },
+    signal: AbortSignal.timeout(120000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Pollinations TTS fehlgeschlagen: ${await errorText(res)}`);
+  }
+
+  const audio = Buffer.from(await res.arrayBuffer());
+  if (audio.length === 0) {
+    throw new Error("Pollinations TTS lieferte kein Audio.");
+  }
+
+  return {
+    audio,
+    contentType: res.headers.get("content-type") || "audio/mpeg",
+  };
 }
 
 /**

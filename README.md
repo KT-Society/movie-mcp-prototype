@@ -82,6 +82,8 @@ Der Server läuft danach auf `http://localhost:34563`.
 | `POLLINATIONS_API_URL` | `https://gen.pollinations.ai` | API-Basis |
 | `POLLINATIONS_VLM_MODEL` | `google/gemma-4-31b-it:turbo` | Modell für Vision **und** Narrator |
 | `POLLINATIONS_STT_MODEL` | `openai/whisper-large-v3-turbo` | Modell für Speech-to-Text |
+| `POLLINATIONS_TTS_MODEL` | `microsoft/mai-voice-2.1-flash` | Modell für die Avatar-Sprachausgabe |
+| `POLLINATIONS_TTS_VOICE` | `de-DE-Mia` | Stimme für die Avatar-Sprachausgabe |
 | `MCP_SOUL_NAME` | `Nyra` | Name der KI-Partnerin in den Prompts |
 | `HABITAT_API_URL` | `http://localhost:8080` | Optional: alte Habitat-Analyse |
 | `HABITAT_API_KEY` | – | Optional: Key für Habitat |

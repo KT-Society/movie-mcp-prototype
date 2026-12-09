@@ -110,6 +110,8 @@ Es wird **kein** Python, kein FFmpeg und kein Modell-Download mehr benötigt. Da
 | `POLLINATIONS_API_URL` | `https://gen.pollinations.ai` | API-Basis |
 | `POLLINATIONS_VLM_MODEL` | `google/gemma-4-31b-it:turbo` | Vision **und** Narrator |
 | `POLLINATIONS_STT_MODEL` | `openai/whisper-large-v3-turbo` | Speech-to-Text |
+| `POLLINATIONS_TTS_MODEL` | `microsoft/mai-voice-2.1-flash` | Modell für die Avatar-Sprachausgabe |
+| `POLLINATIONS_TTS_VOICE` | `de-DE-Mia` | Stimme für die Avatar-Sprachausgabe |
 | `MCP_SOUL_NAME` | `Nyra` | Name in System-Prompt und History |
 | `HABITAT_API_URL` | `http://localhost:8080` | Optional, nur `/api/.../analyze` |
 | `HABITAT_API_KEY` | – | Optional, Bearer für Habitat |

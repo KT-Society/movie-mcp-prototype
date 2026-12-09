@@ -19,6 +19,33 @@ import {
   FrameContext,
 } from "../types/index.js";
 import { NarratorBridge } from "../bridge/habitatBridge.js";
+import { pollinationsSpeech } from "../services/pollinationsClient.js";
+
+const TTS_RATE_WINDOW_MS = 60_000;
+const TTS_RATE_MAX = 20;
+
+interface TtsRateEntry {
+  count: number;
+  resetAt: number;
+}
+
+/** Nur loopback-Adressen dürfen die kostenpflichtige Sprachausgabe nutzen. */
+function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const normalized = address.startsWith("::ffff:") ? address.slice(7) : address;
+  return normalized === "::1" || normalized === "127.0.0.1" || normalized.startsWith("127.");
+}
+
+/** Browser-Aufrufe müssen vom lokalen Dashboard kommen (kein Preview-/Tunnel-Host). */
+function isLocalDashboardOrigin(originOrReferer: string | undefined): boolean {
+  if (!originOrReferer) return true;
+  try {
+    const url = new URL(originOrReferer);
+    return url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1";
+  } catch {
+    return false;
+  }
+}
 
 export class APIServer {
   private app: express.Application;
@@ -29,6 +56,7 @@ export class APIServer {
   private narrator!: NarratorBridge;
   private activeSessions: Map<string, MovieSession> = new Map();
   private habitatIntegration: HabitatIntegration;
+  private ttsRate = new Map<string, TtsRateEntry>();
 
   constructor(
     orchestrator: Orchestrator,
@@ -101,6 +129,48 @@ export class APIServer {
         });
       } catch (error) {
         res.status(500).json({
+          success: false,
+          error: error instanceof Error ? error.message : "Unknown error",
+        });
+      }
+    });
+
+    // Sprachausgabe für den Avatar (Pollinations TTS, Stimme de-DE-Mia)
+    // Nur das lokale Dashboard darf sie nutzen: Loopback-Adresse, lokaler
+    // Origin und ein einfaches Rate-Limit schützen die Pollinations-Credits.
+    this.app.post("/api/tts", async (req, res) => {
+      const remote = req.socket.remoteAddress;
+      const origin = req.get("origin") ?? req.get("referer");
+      if (!isLoopbackAddress(remote) || !isLocalDashboardOrigin(origin)) {
+        return res.status(403).json({ success: false, error: "Sprachausgabe ist nur lokal erlaubt" });
+      }
+
+      const now = Date.now();
+      const bucketKey = remote ?? "unknown";
+      const bucket = this.ttsRate.get(bucketKey);
+      if (!bucket || bucket.resetAt <= now) {
+        this.ttsRate.set(bucketKey, { count: 1, resetAt: now + TTS_RATE_WINDOW_MS });
+      } else if (bucket.count >= TTS_RATE_MAX) {
+        res.setHeader("Retry-After", String(Math.ceil((bucket.resetAt - now) / 1000)));
+        return res.status(429).json({ success: false, error: "Zu viele Sprachausgaben. Bitte kurz warten." });
+      } else {
+        bucket.count += 1;
+      }
+
+      const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      if (!text) {
+        return res.status(400).json({ success: false, error: "Text fehlt" });
+      }
+      if (text.length > 1500) {
+        return res.status(400).json({ success: false, error: "Text ist zu lang (max. 1500 Zeichen)" });
+      }
+      try {
+        const speech = await pollinationsSpeech(text);
+        res.setHeader("Content-Type", speech.contentType);
+        res.setHeader("Cache-Control", "no-store");
+        return res.send(speech.audio);
+      } catch (error) {
+        return res.status(502).json({
           success: false,
           error: error instanceof Error ? error.message : "Unknown error",
         });

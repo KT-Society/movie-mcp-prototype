@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import axios from 'axios'
 import { io, Socket } from 'socket.io-client'
+import AvatarStage from './avatar/AvatarStage'
 import './index.css'
 
 // Types
@@ -316,6 +317,10 @@ function App() {
             <span className="nav-icon">🎮</span>
             Session
           </div>
+          <div className={`nav-item ${activeTab === 'avatar' ? 'active' : ''}`} onClick={() => setActiveTab('avatar')}>
+            <span className="nav-icon">🧑</span>
+            Avatar
+          </div>
           <div className={`nav-item ${activeTab === 'frames' ? 'active' : ''}`} onClick={() => setActiveTab('frames')}>
             <span className="nav-icon">📸</span>
             Frames
@@ -520,6 +525,17 @@ function App() {
                 </div>
               </div>
             )}
+          </>
+        )}
+
+        {/* Avatar Tab */}
+        {activeTab === 'avatar' && (
+          <>
+            <div className="page-header">
+              <h1 className="page-title">🧑 Avatar</h1>
+              <p className="page-subtitle">Der drei.js GNM-Kopf aus packages/threejs-talking-avatar</p>
+            </div>
+            <AvatarStage soulName="Nyra" />
           </>
         )}
 

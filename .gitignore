@@ -138,3 +138,9 @@ trade_history_*.json
 snapshots/
 ai_optimization/
 trades/
+
+# Avatar-Paket: Modell-Assets trotz der globalen models/ und data/ Regeln tracken
+!packages/threejs-talking-avatar/demo/public/assets/models/
+!packages/threejs-talking-avatar/demo/public/assets/models/**
+!packages/threejs-talking-avatar/tools/data/
+!packages/threejs-talking-avatar/tools/data/**
