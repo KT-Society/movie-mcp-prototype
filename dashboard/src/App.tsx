@@ -1,8 +1,10 @@
-import { useState, useEffect } from 'react'
+import { lazy, Suspense, useState, useEffect } from 'react'
 import axios from 'axios'
 import { io, Socket } from 'socket.io-client'
-import AvatarStage from './avatar/AvatarStage'
 import './index.css'
+
+// three.js is heavy: load the avatar only when its tab is opened.
+const AvatarStage = lazy(() => import('./avatar/AvatarStage'))
 
 // Types
 interface Session {
@@ -535,7 +537,18 @@ function App() {
               <h1 className="page-title">🧑 Avatar</h1>
               <p className="page-subtitle">Der drei.js GNM-Kopf aus packages/threejs-talking-avatar</p>
             </div>
-            <AvatarStage soulName="Nyra" />
+            <Suspense
+              fallback={
+                <div className="card">
+                  <div className="empty-state">
+                    <div className="empty-icon">🧑</div>
+                    <div className="empty-text">Avatar wird geladen …</div>
+                  </div>
+                </div>
+              }
+            >
+              <AvatarStage soulName="Nyra" />
+            </Suspense>
           </>
         )}
 
