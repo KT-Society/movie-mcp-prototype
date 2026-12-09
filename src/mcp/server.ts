@@ -153,6 +153,8 @@ export class MovieMCPServer {
     if (!session) throw new Error(`Session ${sessionId} nicht gefunden`);
 
     session.isActive = false;
+    this.orchestrator.stopAutoCapture(sessionId);
+    await this.narrator.endSession(sessionId);
     await this.browserIntegration.cleanup();
     
     return {

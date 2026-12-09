@@ -15,6 +15,11 @@ import {
   FrameContext,
 } from "../types/index.js";
 
+interface CaptureLoop {
+  timer: NodeJS.Timeout | null;
+  cancelled: boolean;
+}
+
 export class Orchestrator {
   public browser: BrowserMCPIntegration;
   public sttService: ParakeetSTTService;
@@ -23,7 +28,7 @@ export class Orchestrator {
   private sceneFusionStore: Map<string, SceneFusion[]> = new Map();
   private transcriptionStore: Map<string, TranscriptionResult[]> = new Map();
   private frameContextStore: Map<string, FrameContext[]> = new Map();
-  private activeIntervals: Map<string, NodeJS.Timeout> = new Map();
+  private activeLoops: Map<string, CaptureLoop> = new Map();
   private onDataCaptured?: (
     sessionId: string,
     data: {
@@ -44,12 +49,12 @@ export class Orchestrator {
    * Initialisiert alle lokalen Modelle
    */
   async initialize(): Promise<void> {
-    console.error('🧠 [Orchestrator] Initialisiere lokale KI-Modelle...');
+    console.error('🧠 [Orchestrator] Initialisiere KI-Services (Pollinations)...');
     await Promise.all([
       this.sttService.initialize ? this.sttService.initialize() : Promise.resolve(),
       this.vlmService.initialize ? this.vlmService.initialize() : Promise.resolve()
     ]);
-    console.error('✅ [Orchestrator] Alle Modelle sind einsatzbereit.');
+    console.error('✅ [Orchestrator] KI-Services sind einsatzbereit.');
   }
 
   async captureFrameWithTiming(session: MovieSession): Promise<FrameData> {
@@ -247,13 +252,15 @@ export class Orchestrator {
   }
 
   /**
-   * Startet den automatischen Extraktions-Loop (Phase 1: Eye)
+   * Startet den automatischen Extraktions-Loop (Phase 1: Eye).
+   * Es läuft immer nur ein Zyklus. Der nächste startet erst nach dem Ende
+   * des vorherigen, damit Frames und History in Video-Reihenfolge bleiben.
    */
   async startAutoCapture(
     session: MovieSession,
     intervalMs: number = 3000,
   ): Promise<void> {
-    if (this.activeIntervals.has(session.id)) {
+    if (this.activeLoops.has(session.id)) {
       console.error(`ℹ️ Capture-Loop läuft bereits für Session ${session.id}`);
       return;
     }
@@ -262,28 +269,55 @@ export class Orchestrator {
       `🎬 Starte automatischen Capture-Loop (Intervall: ${intervalMs}ms) für Session ${session.id}`,
     );
 
-    const interval = setInterval(() => {
-      this.runCaptureCycle(session).catch((err) => {
+    const loop: CaptureLoop = { timer: null, cancelled: false };
+    this.activeLoops.set(session.id, loop);
+
+    const run = async (): Promise<void> => {
+      if (loop.cancelled) return;
+      if (!session.isActive) {
+        this.stopAutoCapture(session.id);
+        return;
+      }
+
+      const startedAt = Date.now();
+
+      try {
+        await this.runCaptureCycle(session);
+      } catch (error) {
+        if (loop.cancelled) return;
         console.error(
           `❌ Fehler im Capture-Cycle für Session ${session.id}:`,
-          err,
+          error,
         );
-      });
-    }, intervalMs);
+      }
 
-    this.activeIntervals.set(session.id, interval);
+      if (loop.cancelled || !this.activeLoops.has(session.id)) return;
+
+      const waitMs = Math.max(0, intervalMs - (Date.now() - startedAt));
+      loop.timer = setTimeout(() => {
+        void run();
+      }, waitMs);
+    };
+
+    // Erster Zyklus startet sofort, danach sequenziell weiter.
+    void run();
   }
 
   /**
    * Stoppt den automatischen Extraktions-Loop
    */
   stopAutoCapture(sessionId: string): void {
-    const interval = this.activeIntervals.get(sessionId);
-    if (interval) {
-      clearInterval(interval);
-      this.activeIntervals.delete(sessionId);
-      console.error(`🛑 Capture-Loop für Session ${sessionId} gestoppt.`);
-    }
+    const loop = this.activeLoops.get(sessionId);
+    if (!loop) return;
+
+    loop.cancelled = true;
+    if (loop.timer) clearTimeout(loop.timer);
+    this.activeLoops.delete(sessionId);
+    console.error(`🛑 Capture-Loop für Session ${sessionId} gestoppt.`);
+  }
+
+  isAutoCaptureRunning(sessionId: string): boolean {
+    return this.activeLoops.has(sessionId);
   }
 
   /**
@@ -333,7 +367,10 @@ export class Orchestrator {
 
       console.error(`✅ [Loop] Zyklus abgeschlossen für ${session.movieId}`);
     } catch (error) {
-      console.error(`❌ [Loop] Kritischer Fehler im Zyklus:`, error);
+      // Nach stopAutoCapture (z. B. Browser geschlossen) nicht mehr meckern.
+      if (this.activeLoops.has(session.id)) {
+        console.error(`❌ [Loop] Kritischer Fehler im Zyklus:`, error);
+      }
     }
   }
 }

@@ -28,10 +28,6 @@ export class APIServer {
   private orchestrator: Orchestrator;
   private narrator!: NarratorBridge;
   private activeSessions: Map<string, MovieSession> = new Map();
-  private globalConfig = {
-    analysisModel:
-      process.env.MOVIE_ANALYSIS_MODEL || "google/gemini-pro-1.5-vision",
-  };
   private habitatIntegration: HabitatIntegration;
 
   constructor(
@@ -90,20 +86,25 @@ export class APIServer {
         message: "Movie MCP Prototype API läuft! 🎬✨",
         timestamp: new Date(),
         activeSessions: this.activeSessions.size,
-        config: this.globalConfig,
       });
     });
 
-    // Configuration Management
-    this.app.post("/api/config", (req, res) => {
-      const { analysisModel } = req.body;
-      if (analysisModel) {
-        this.globalConfig.analysisModel = analysisModel;
-        // Update bridge config (since it's a prototype, we can reconstruct or add a setter)
-        // For simplicity, we just log it and assume the bridge picks it up on next session or via ref
-        console.log(`⚙️ Global Analysis Model set to: ${analysisModel}`);
+    // Gesehener Inhalt aus der SQL-Datenbank
+    this.app.get("/api/content", (req, res) => {
+      try {
+        const movieId =
+          typeof req.query.movieId === "string" ? req.query.movieId : undefined;
+        res.json({
+          success: true,
+          data: this.narrator.listWatchedContent(movieId),
+          sessions: this.narrator.listWatchedSessions(),
+        });
+      } catch (error) {
+        res.status(500).json({
+          success: false,
+          error: error instanceof Error ? error.message : "Unknown error",
+        });
       }
-      res.json({ success: true, config: this.globalConfig });
     });
 
     // Session Management
@@ -162,7 +163,8 @@ export class APIServer {
         session.isActive = false;
         session.endTime = new Date();
 
-        // Browser MCP Integration beenden
+        // Capture-Loop zuerst stoppen, dann Browser und DB abschließen
+        await this.narrator.endSession(sessionId);
         await this.browserIntegration.cleanup();
 
         this.activeSessions.delete(sessionId);

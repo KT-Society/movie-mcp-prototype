@@ -1,535 +1,421 @@
-# Movie MCP Prototype - Umfassende Dokumentation
+# Movie MCP Prototype – Umfassende Dokumentation
 
-## Inhaltsverzeichnis
+## Inhalt
 
-1. [Projektübersicht](#projektübersicht)
-2. [Architektur](#architektur)
-3. [Installation & Setup](#installation--setup)
-4. [Komponenten](#komponenten)
-5. [API-Referenz](#api-referenz)
-6. [MCP-Tools](#mcp-tools)
-7. [KI-Integration (Habitat)](#ki-integration-habitat)
-8. [ML-Services](#ml-services)
-9. [Konfiguration](#konfiguration)
-10. [Entwicklung](#entwicklung)
+1. [Überblick](#1-überblick)
+2. [Architektur](#2-architektur)
+3. [Installation](#3-installation)
+4. [Konfiguration](#4-konfiguration)
+5. [Komponenten](#5-komponenten)
+6. [API-Referenz](#6-api-referenz)
+7. [MCP-Tools](#7-mcp-tools)
+8. [Daten & Speicher](#8-daten--speicher)
+9. [Fehlerverhalten & Grenzen](#9-fehlerverhalten--grenzen)
+10. [Entwicklung](#10-entwicklung)
 
 ---
 
-## 1. Projektübersicht
+## 1. Überblick
 
-**Movie MCP Prototype** ist ein MCP-Server, der es einer KI-Partnerin (Habitat) ermöglicht, gemeinsam mit dem Nutzer einen Film zu "erleben" und sich danach darüber auszutauschen.
+**Movie MCP Prototype** ist ein MCP-Server, mit dem eine KI-Partnerin (Habitat) mit dem Nutzer einen Film schaut und ihn danach kommentiert.
 
-### Kernfunktionen
+Der Server steuert einen Browser, holt Bild, Ton und Untertitel und schickt sie an die **Pollinations API**:
 
-- 🎬 **Browser-Integration** - Steuerung von Webplayern (Netflix, Prime, YouTube, AniWorld, etc.)
-- 📸 **Frame-Extraktion** - Screenshots vom aktuellen Video-Frame
-- 📝 **Untertitel-Extraktion** - Automatisches Auslesen von Subtitles
-- 🎙️ **Parakeet STT** - Spracherkennung für Audio-Inhalte
-- 📡 **SmolVLM2** - Bildanalyse für Context-Abstraction
-- 🔍 **Scene-Fusion** - Zusammenführen von Frames, Untertiteln und Transkription
-- 📚 **Lore-Management** - Wissensbasis für Film-Fakten
-- ⏩ **Seek-Steuerung** - Video-Positionierung
+| Aufgabe | Endpoint | Default-Modell |
+| --- | --- | --- |
+| Vision / Bildanalyse | `POST /v1/chat/completions` (Bild als Data-URL) | `google/gemma-4-31b-it:turbo` |
+| Speech-to-Text | `POST /v1/audio/transcriptions` (multipart) | `openai/whisper-large-v3-turbo` |
+| Narrator / Chat | `POST /v1/chat/completions` | `google/gemma-4-31b-it:turbo` |
 
-### Use Cases
+**Kernfunktionen**
 
-- Gemeinsames Filmerlebnis mit KI
-- Automatische Highlights-Erkennung
-- Zitate und Szenen speichern
-- Nachbesprechung mit Habitat
+- Browser-Steuerung (Puppeteer): URL öffnen, Play klicken, Cookie-Banner schließen
+- Frame-Capture als Base64-Screenshot
+- Untertitel aus dem DOM
+- Audio über `MediaRecorder` (WebM), danach STT
+- Vision-Analyse mit Tags, Entities, Szene, Stimmung
+- Narrator-Kommentar pro Capture-Zyklus
+- History als JSON pro Session
+- REST, Socket.IO, MCP (SSE und stdio)
+
+**Keine lokalen Modelle.** Es gibt kein Python, keine Gewichte, keine GPU-Abhängigkeit.
 
 ---
 
 ## 2. Architektur
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         Client (User/CLI)                       │
-└──────────────────────────┬──────────────────────────────────────┘
-                           │
-                    ┌──────▼──────┐
-                    │  MCP Server │  (Stdio/HTTP)
-                    └──────┬──────┘
-                           │
-        ┌──────────────────┼──────────────────┐
-        │                  │                  │
-   ┌────▼────┐       ┌────▼────┐       ┌────▼────┐
-   │ Browser │       │  Habitat  │       │   API   │
-   │   MCP   │       │   LLM   │       │ Server  │
-   └────┬────┘       └────┬────┘       └────┬────┘
-        │                  │                  │
-   ┌────▼──────────────────▼──────────────────▼────┐
-   │                 Orchestrator                   │
-   │  ┌─────────────┐ ┌────────────┐ ┌──────────┐  │
-   │  │ SmolVLM2    │ │ Parakeet   │ │  Scene   │  │
-   │  │ (Vision)    │ │   STT      │ │  Fusion  │  │
-   │  └─────────────┘ └────────────┘ └──────────┘  │
-   │  ┌─────────────┐ ┌────────────┐ ┌──────────┐  │
-   │  │   Lore      │ │  Subtitle  │ │  Frame   │  │
-   │  │  Storage    │ │   Extractor│ │  Capture │  │
-   │  └─────────────┘ └────────────┘ └──────────┘  │
-   └────────────────────────────────────────────────┘
+Browser (Puppeteer)
+   │  Screenshot · DOM-Untertitel · Audio (MediaRecorder)
+   ▼
+Orchestrator ── 3-s-Loop
+   │
+   ├─► Pollinations API
+   │     ├─ Vision:   /v1/chat/completions
+   │     ├─ STT:      /v1/audio/transcriptions
+   │     └─ Narrator: /v1/chat/completions
+   │
+   ├─► History: ./data/history/<sessionId>.json
+   ├─► APIServer: REST + Socket.IO
+   └─► MovieMCPServer: SSE (/sse) oder stdio
 ```
 
-### Datenfluss
+**Ablauf einer Session**
 
-1. **Session Start** → Browser öffnet Video-URL
-2. **Frame Capture** → Screenshots mit Zeitstempel
-3. **STT** → Audio → Text-Transkription
-4. **VLM** → Frame → Bildanalyse & Tags
-5. **Scene Fusion** → Frames + Subs + Transcripts → Szenen-Summary
-6. **Lore Facts** → Extragierte Fakten speichern
-7. **Habitat Memory** → Alle Daten an Habitat senden
+1. `POST /api/sessions` (oder MCP `start_movie_session`) startet den Browser und öffnet die URL.
+2. Der Narrator erstellt die Session und startet `orchestrator.startAutoCapture()` (Intervall 3000 ms).
+3. Jede Runde:
+   - Frame aufnehmen (`captureFrameWithTiming`)
+   - Vision-Analyse (`createFrameContext`)
+   - Untertitel lesen (`captureSubtitles`)
+   - Audio aufnehmen und transkribieren (`extractAndTranscribeAudio`)
+   - Callback an den Narrator (`setDataListener`)
+4. Der Narrator baut einen Prompt aus Bildbeschreibung + Transkript, ruft Gemma und schreibt das Ergebnis in die History.
+5. `stop_movie_session` / `DELETE /api/sessions/:id` beendet Loop und Browser.
 
 ---
 
-## 3. Installation & Setup
+## 3. Installation
 
-### Voraussetzungen
+**Voraussetzungen**
 
-- Node.js >= 18.0.0
-- npm >= 8.0.0
-- FFmpeg (automatisch via `ffmpeg-static`)
-
-### Installation
+- **Bun >= 1.1** (installiert, baut und führt TypeScript aus)
+- Chrome/Chromium (Puppeteer; ein laufender Chrome auf `http://localhost:9222` wird zuerst genutzt)
+- Pollinations API-Key
 
 ```bash
-# Repository klonen
-git clone <repository-url>
-cd movie-mcp-prototype
-
-# Dependencies installieren
-npm install
-
-# Bauen
-npm run build
-
-# Oder im Development-Modus starten
-npm run dev
+bun install
+cp .env.example .env        # POLLINATIONS_API_KEY setzen
+bun run build
+bun run dev
 ```
 
-### Environment Variables (.env)
+Prüfen:
 
-```env
-# Server
-PORT=34563
-NODE_ENV=development
-
-# Habitat API
-HABITAT_API_URL=http://localhost:8080
-HABITAT_API_KEY=
-USE_REAL_ANALYSIS=false
-
-# Externe Services (optional)
-STT_API_URL=http://localhost:8081
-VLM_API_URL=http://localhost:8082
-USE_EXTERNAL_STT=false
-USE_EXTERNAL_VLM=false
+```bash
+curl http://localhost:34563/health
 ```
+
+Es wird **kein** Python, kein FFmpeg und kein Modell-Download mehr benötigt. Das Projekt nutzt Bun statt npm (`bun.lock`).
 
 ---
 
-## 4. Komponenten
+## 4. Konfiguration
 
-### 4.1 Orchestrator (`src/orchestrator/index.ts`)
+| Variable | Default | Bedeutung |
+| --- | --- | --- |
+| `PORT` | `34563` | API-Port; bei `EADDRINUSE` wird `PORT + 1` probiert |
+| `CONTENT_DB_PATH` | `./data/content.db` | SQLite-Datei für gesehenen Inhalt |
+| `POLLINATIONS_API_KEY` | – | **Pflicht.** Bearer-Key |
+| `POLLINATIONS_API_URL` | `https://gen.pollinations.ai` | API-Basis |
+| `POLLINATIONS_VLM_MODEL` | `google/gemma-4-31b-it:turbo` | Vision **und** Narrator |
+| `POLLINATIONS_STT_MODEL` | `openai/whisper-large-v3-turbo` | Speech-to-Text |
+| `MCP_SOUL_NAME` | `Nyra` | Name in System-Prompt und History |
+| `HABITAT_API_URL` | `http://localhost:8080` | Optional, nur `/api/.../analyze` |
+| `HABITAT_API_KEY` | – | Optional, Bearer für Habitat |
+| `USE_REAL_ANALYSIS` | `true` | `false` = Mock-Antwort in `/api/.../analyze` |
 
-Zentrale Koordinations-Komponente für alle Services.
+**Hinweise**
 
-**Methoden:**
-
-- `captureFrameWithTiming(session)` - Frame mit Zeitstempel erfassen
-- `captureSubtitles(session)` - Untertitel extrahieren
-- `seekToTimeSec(target, method)` - Video-Positionieren
-- `createSceneFusion(params)` - Szenen-Fusion erstellen
-- `addLoreFact(params)` - Lore-Fakt hinzufügen
-- `getLoreFacts(sessionId, category)` - Lore-Fakten abrufen
-- `getSceneFusions(sessionId)` - Szenen-Fusionen abrufen
-- `analyzeFrameWithVLM(frame)` - Frame mit SmolVLM2 analysieren
-- `transcribeAudioChunk(chunk)` - Audio transkribieren
-- `extractAndTranscribeAudio(session, start, duration)` - Audio extrahieren & transkribieren
-
-### 4.2 Browser MCP Integration (`src/browser/integration.ts`)
-
-Puppeteer-basierte Browser-Steuerung für Webplayer.
-
-**Unterstützte Plattformen:**
-
-- Netflix, Prime Video, YouTube, Disney+
-- AniWorld, Mediatheken
-- Generic HTML5 Video
-
-**Methoden:**
-
-- `initialize()` - Browser starten/verbinden
-- `navigateToUrl(url)` - URL öffnen
-- `captureFrame()` - Screenshot vom Video
-- `getSubtitles()` - Untertitel auslesen
-- `getPlaybackState()` - Aktueller Status
-- `seekToTime(time, method)` - Positionieren
-
-### 4.3 Habitat Integration (`src/habitat/integration.ts`)
-
-Kommunikation mit der Habitat KI.
-
-**Methoden:**
-
-- `analyzeContent(sessionId, contentType)` - Inhalt analysieren
-- `analyzeSceneFusion(...)` - Szenen-Fusion analysieren
-- `sendMemoryToHabitat(memory)` - Memory speichern
-- `getMemoriesForMovie(movieId)` - Memories abrufen
-- `startConversationMode(movieId)` - Gesprächsmodus starten
-
-### 4.4 Parakeet STT (`src/services/parakeetSTT.ts`)
-
-Spracherkennungs-Service (Speech-to-Text).
-
-**Features:**
-
-- Lokale Ausführung via Transformers.js
-- Externe API-Unterstützung
-- Wort-Level Timestamps
-- Caching
-
-**Konfiguration:**
-
-```typescript
-{
-  modelType: 'parakeet-tdt' | 'parakeet-ctc' | 'fast-conformer',
-  sampleRate: 16000,
-  language: 'de',
-  useVAD: true
-}
-```
-
-### 4.5 SmolVLM2 (`src/services/smolVLM2.ts`)
-
-Vision-Language-Model für Bildanalyse.
-
-**Features:**
-
-- Frame-Analyse mit Description, Tags, Entities
-- Scene Recognition & Mood Detection
-- Text Detection in Bildern
-- Batch-Verarbeitung
-
-**Konfiguration:**
-
-```typescript
-{
-  modelName: 'smolvlm2-2.2b',
-  device: 'cpu' | 'webgpu' | 'cuda',
-  dtype: 'q4' | 'q8' | 'fp16',
-  maxTokens: 512,
-  temperature: 0.3
-}
-```
+- Vision und Narrator teilen ein Modell. Ein Wechsel von `POLLINATIONS_VLM_MODEL` ändert beide.
+- Fehlt der Key, startet der Server normal. Vision, STT und Narrator werfen dann einen Fehler; es gibt keinen Mock-Fallback.
+- `BROWSER_HEADLESS` und `BROWSER_TIMEOUT` werden **nicht** gelesen. Der Browser startet sichtbar mit 30 s Timeout (siehe `src/index.ts`).
 
 ---
 
-## 5. API-Referenz
+## 5. Komponenten
 
-Alle Endpoints auf Port `34563` (default).
+### 5.1 Einstieg (`src/index.ts`)
 
-### 5.1 Sessions
+Startet `NarratorBridge`, `APIServer` und `MovieMCPServer`. Mit `--stdio` werden alle Logs nach stderr umgeleitet, damit das JSON-RPC-Protokoll sauber bleibt.
 
-| Methode | Endpoint                        | Beschreibung           |
-| ------- | ------------------------------- | ---------------------- |
-| POST    | `/api/sessions`                 | Neue Session erstellen |
-| DELETE  | `/api/sessions/:sessionId`      | Session beenden        |
-| GET     | `/api/sessions/:sessionId/data` | Session-Daten abrufen  |
+### 5.2 Browser (`src/browser/integration.ts`)
 
-### 5.2 Playback
+`BrowserMCPIntegration`
 
-| Methode | Endpoint                            | Beschreibung        |
-| ------- | ----------------------------------- | ------------------- |
-| GET     | `/api/sessions/:sessionId/playback` | Playback-Status     |
-| POST    | `/api/sessions/:sessionId/seek`     | Video positionieren |
+| Methode | Zweck |
+| --- | --- |
+| `initialize()` | Verbindet zu Chrome `:9222` oder startet Puppeteer |
+| `navigateToUrl(url)` | Öffnet URL, schließt Cookie-Banner, klickt Play |
+| `captureFrame()` | Screenshot vom Video (Fallback: ganze Seite) |
+| `getSubtitles()` | Untertitel aus DOM-Selektoren |
+| `getPlaybackState()` | `currentTime`, `duration`, `paused`, `volume` |
+| `seekToTime(sec, method)` | `exact`, `keyframes`, `adaptive` |
+| `captureAudioContext(ms)` | WebM-Audio über `MediaRecorder` |
+| `cleanup()` | Browser schließen |
 
-**Seek Request:**
+Der Player-Selektor ist generisch (`video`, AniWorld-Player, YouTube-Caption-Klassen). DRM-Player liefern kein Audio.
 
-```json
-{
-  "targetTimeSec": 120.5,
-  "method": "exact" // exact | keyframes | adaptive
-}
-```
+### 5.3 Orchestrator (`src/orchestrator/index.ts`)
 
-### 5.3 Frames & Subtitles
+Hält alle Daten im Prozess:
 
-| Methode | Endpoint                             | Beschreibung      |
-| ------- | ------------------------------------ | ----------------- |
-| POST    | `/api/sessions/:sessionId/frames`    | Frame erfassen    |
-| GET     | `/api/sessions/:sessionId/subtitles` | Subtitles abrufen |
+- `loreStore`, `sceneFusionStore`, `transcriptionStore`, `frameContextStore`
+- `activeIntervals` für den Capture-Loop
+- `setDataListener()` für den Narrator
 
-### 5.4 Bildanalyse (SmolVLM2)
+Wichtige Methoden: `captureFrameWithTiming`, `captureSubtitles`, `seekToTimeSec`, `createSceneFusion`, `addLoreFact`, `analyzeFrameWithVLM`, `createFrameContext`, `batchAnalyzeFrames`, `transcribeAudioChunk`, `extractAndTranscribeAudio`.
 
-| Methode | Endpoint                                  | Beschreibung      |
-| ------- | ----------------------------------------- | ----------------- |
-| POST    | `/api/sessions/:sessionId/analyze-frame`  | Frame analysieren |
-| GET     | `/api/sessions/:sessionId/frame-contexts` | Kontexte abrufen  |
-| POST    | `/api/sessions/:sessionId/batch-analyze`  | Batch-Analyse     |
+Der Capture-Loop (`startAutoCapture`) startet **einen** Zyklus und plant den nächsten erst nach dessen Ende (`setTimeout`-Kette statt `setInterval`). So überlappen sich Vision, STT und Narrator nicht, und die Einträge bleiben in Video-Reihenfolge. `stopAutoCapture` bricht den laufenden Loop ab; `isAutoCaptureRunning` zeigt den Zustand.
 
-### 5.5 Audio (Parakeet STT)
+### 5.4 Pollinations-Client (`src/services/pollinationsClient.ts`)
 
-| Methode | Endpoint                                  | Beschreibung            |
-| ------- | ----------------------------------------- | ----------------------- |
-| POST    | `/api/sessions/:sessionId/transcribe`     | Audio transkribieren    |
-| GET     | `/api/sessions/:sessionId/transcriptions` | Transkriptionen abrufen |
-| POST    | `/api/sessions/:sessionId/stt-language`   | STT-Sprache setzen      |
+Gemeinsamer HTTP-Client:
 
-**Transcribe Request:**
+- `pollinationsChat()` – Chat Completions, optional mit Bild
+- `pollinationsTranscribe()` – multipart Upload an `/v1/audio/transcriptions`
+- `getVlmModel()` – ein Modell für Vision und Narrator
+- Timeout: 60 s (Chat), 120 s (Transkription)
 
-```json
-{
-  "startTimeSec": 0,
-  "durationSec": 10
-}
-```
+### 5.5 Vision (`src/services/smolVLM2.ts`)
 
-### 5.6 Scene Fusion
+Klasse `SmolVLM2Service` (Name historisch, kein lokales Modell).
 
-| Methode | Endpoint                                 | Beschreibung     |
-| ------- | ---------------------------------------- | ---------------- |
-| POST    | `/api/sessions/:sessionId/scene-fusions` | Fusion erstellen |
-| GET     | `/api/sessions/:sessionId/scene-fusions` | Fusionen abrufen |
+- `analyzeFrame(frame)` → `ImageAnalysisResult`
+- `createFrameContext(frame)` → `FrameContext` mit Zeitstempel und Zusammenfassung
+- `batchAnalyzeFrames(frames)`
 
-**Create Fusion Request:**
+Der Prompt verlangt reines JSON mit `description`, `tags`, `entities`, `textDetected`, `scene`, `mood`, `confidence`. Die Antwort wird tolerant geparst (Code-Fences und Text um das JSON werden entfernt). Das Bild wird als Data-URL gesendet, MIME-Typ aus den Bytes erkannt (PNG/JPEG).
 
-```json
-{
-  "startTimeSec": 60,
-  "endTimeSec": 120,
-  "frameIds": ["frame_1", "frame_2"],
-  "subtitleIds": ["sub_1"]
-}
-```
+### 5.6 Speech-to-Text (`src/services/parakeetSTT.ts`)
 
-### 5.7 Lore Facts
+Klasse `ParakeetSTTService` (Name historisch).
 
-| Methode | Endpoint                        | Beschreibung         |
-| ------- | ------------------------------- | -------------------- |
-| POST    | `/api/sessions/:sessionId/lore` | Lore-Fakt hinzufügen |
-| GET     | `/api/sessions/:sessionId/lore` | Lore-Fakten abrufen  |
+- `transcribe(buffer)` / `transcribeAudioBuffer(buffer, {language})`
+- `transcribeAudioChunk(chunk)`
+- `setLanguage(lang)`, `clearCache()`
 
-**Add Lore Request:**
+Formate werden an den ersten Bytes erkannt: WAV (`RIFF`), MP3 (`ID3`/Frame-Sync), M4A (`ftyp`), sonst WebM. Ergebnisse werden per SHA-256 des Buffers gecacht. `language` geht als Formularfeld mit.
+
+### 5.7 Narrator (`src/bridge/habitatBridge.ts`)
+
+`NarratorBridge`
+
+- `createSession(session)` – Kontext anlegen, History starten, Capture-Loop starten
+- `analyzeMovieState(...)` – Prompt aus Vision + Audio, Modell-Call, History-Eintrag
+- `processQuery(sessionId, question)` – Chat mit den letzten 5 History-Einträgen
+- `getSessionContext(sessionId)` – komplette Timeline
+
+Modell: `POLLINATIONS_VLM_MODEL`, Temperatur 0.7, max. 1024 Tokens.
+
+### 5.8 History (`src/services/historyLogger.ts`)
+
+Schreibt `./data/history/<sessionId>.json` und dieselben Einträge in die SQLite-Datenbank. Die Timeline bleibt nach `videoTimeSec` sortiert, auch wenn ein Eintrag verspätet eintrifft:
 
 ```json
 {
-  "category": "character",
-  "fact": "Der Hauptcharakter named 'Neo'...",
-  "source": "subtitle",
-  "referenceIds": ["sub_1"]
-}
-```
-
-### 5.8 Habitat Integration
-
-| Methode | Endpoint                                | Beschreibung           |
-| ------- | --------------------------------------- | ---------------------- |
-| POST    | `/api/sessions/:sessionId/analyze`      | Inhalt analysieren     |
-| POST    | `/api/sessions/:sessionId/conversation` | Gesprächsmodus starten |
-
-### 5.9 WebSocket Events
-
-- `frame_captured` - Frame erfasst
-- `subtitle_captured` - Subtitles erfasst
-- `memory_created` - Habitat Memory erstellt
-- `seek_completed` - Seek abgeschlossen
-- `scene_fusion_created` - Scene Fusion erstellt
-- `lore_fact_added` - Lore-Fakt hinzugefügt
-- `transcription_completed` - Transkription abgeschlossen
-- `frame_analyzed` - Frame analysiert (VLM)
-- `batch_analysis_completed` - Batch-Analyse abgeschlossen
-
----
-
-## 6. MCP-Tools
-
-### Verfügbare Tools
-
-| Tool                  | Beschreibung           |
-| --------------------- | ---------------------- |
-| `start_movie_session` | Neue Session starten   |
-| `stop_movie_session`  | Session beenden        |
-| `get_playback_state`  | Playback-Status        |
-| `capture_frame`       | Frame erfassen         |
-| `get_subtitles`       | Subtitles abrufen      |
-| `seek_to_time`        | Video positionieren    |
-| `create_scene_fusion` | Scene Fusion erstellen |
-| `add_lore_fakt`       | Lore-Fakt hinzufügen   |
-| `get_lore_facts`      | Lore-Fakten abrufen    |
-| `get_scene_fusions`   | Scene Fusionen abrufen |
-| `analyze_content`     | Inhalt analysieren     |
-
----
-
-## 7. KI-Integration (Habitat)
-
-### Memory-Typen
-
-- `highlight` - Wichtiger Moment
-- `quote` - Zitat/Dialog
-- `scene` - Szenen-Beschreibung
-- `emotion` - Emotionserkennung
-- `character` - Charakter-Info
-
-### Datenfluss zu Habitat
-
-1. Frame/Screen wird analysiert (SmolVLM2)
-2. Audio wird transkribiert (Parakeet STT)
-3. Scene Fusion fasst zusammen
-4. Memory wird erstellt und gesendet
-5. Habitat speichert im Enhanced Memory System
-
----
-
-## 8. ML-Services
-
-### Parakeet STT
-
-**Modell-Typen:**
-
-- `parakeet-tdt` - Transformer Decoder Table (empfohlen)
-- `parakeet-ctc` - CTC-basiert
-- `fast-conformer` - Schnell, weniger genau
-
-**Beispiel-Output:**
-
-```json
-{
-  "text": "Die Geschichte beginnt in einer kleinen Stadt.",
-  "segments": [
+  "sessionId": "session_...",
+  "movieId": "echo_trading",
+  "startTime": "2026-12-09T...",
+  "timeline": [
     {
-      "id": "seg_0",
-      "text": "Die Geschichte beginnt",
-      "startSec": 0.0,
-      "endSec": 2.5,
-      "confidence": 0.89,
-      "language": "de",
-      "words": [...]
+      "timestamp": 1765300000000,
+      "relativeTime": "01:30",
+      "videoTimeSec": 90,
+      "soulName": "Nyra",
+      "vision": "Ein Mann und eine Frau sitzen in einem Diner...",
+      "audio": "Hallo Welt, ich schaue gerade einen Film.",
+      "narration": "Einfach nur glücklich, dass ich hier mit dir bin.",
+      "importance": 0.9
     }
-  ],
-  "language": "de",
-  "duration": 15.3,
-  "confidence": 0.85
+  ]
 }
 ```
 
-### SmolVLM2 Bildanalyse
+### 5.9 SQLite (`src/services/contentDatabase.ts`)
 
-**Beispiel-Output:**
+`ContentDatabase` schreibt gesehenen Inhalt in `./data/content.db` (Bun `bun:sqlite`, WAL-Modus).
 
-```json
-{
-  "description": "Ein dramatischer Moment in einer Innenaufnahme.",
-  "tags": ["innenaufnahme", "gedämpfte beleuchtung", "dramatisch"],
-  "entities": [
-    { "type": "scene", "label": "Innenraum", "confidence": 0.9 },
-    { "type": "lighting", "label": "Natürliches Licht", "confidence": 0.7 }
-  ],
-  "textDetected": [],
-  "scene": "Innenraum",
-  "mood": "geheimnisvoll",
-  "confidence": 0.75,
-  "metadata": { ... }
-}
+| Tabelle | Spalten |
+| --- | --- |
+| `sessions` | `id`, `movie_id`, `title`, `url`, `started_at`, `ended_at` |
+| `watched_content` | `id`, `session_id`, `movie_id`, `video_time_sec`, `caption`, `transcript`, `narration`, `created_at` |
+
+Indizes liegen auf `session_id` und `movie_id`. Die Klasse wird vom `HistoryLogger` gefüllt; ein Datenbankfehler bricht das JSON-Logging nicht ab (nur eine Warnung).
+
+### 5.10 API und MCP
+
+- `src/api/server.ts` – Express + Socket.IO, alle REST-Endpunkte
+- `src/mcp/server.ts` – MCP-Server mit SSE (`/sse`, `/message`) und stdio
+
+---
+
+## 6. API-Referenz
+
+Basis: `http://localhost:34563`. Alle Antworten sind JSON, Fehler haben HTTP 500 mit `{ success: false, error }`.
+
+### 6.1 Health
+
+| Methode | Endpoint | Antwort |
+| --- | --- | --- |
+| GET | `/health` | `{ success, message, timestamp, activeSessions }` |
+| GET | `/api/content?movieId=` | `{ success, data: [...], sessions: [...] }` aus SQLite |
+
+### 6.2 Sessions
+
+| Methode | Endpoint | Body |
+| --- | --- | --- |
+| POST | `/api/sessions` | `{ movieId, title, url }` |
+| DELETE | `/api/sessions/:id` | – |
+| GET | `/api/sessions/:id/data` | – |
+
+`POST /api/sessions` startet den Browser und den 3-s-Loop sofort.
+
+### 6.3 Playback
+
+| Methode | Endpoint | Body |
+| --- | --- | --- |
+| GET | `/api/sessions/:id/playback` | – |
+| POST | `/api/sessions/:id/seek` | `{ targetTimeSec, method? }` |
+
+`method`: `exact` (Default), `keyframes`, `adaptive` (begrenzt auf gepuffertes Ende).
+
+### 6.4 Frames, Untertitel, Vision
+
+| Methode | Endpoint | Body |
+| --- | --- | --- |
+| POST | `/api/sessions/:id/frames` | `{}` |
+| GET | `/api/sessions/:id/subtitles` | – |
+| POST | `/api/sessions/:id/analyze-frame` | – |
+| GET | `/api/sessions/:id/frame-contexts` | – |
+| POST | `/api/sessions/:id/batch-analyze` | – |
+
+`analyze-frame` nimmt einen neuen Frame auf und analysiert ihn mit Gemma. `batch-analyze` verarbeitet alle Frames der Session.
+
+### 6.5 Audio / STT
+
+| Methode | Endpoint | Body |
+| --- | --- | --- |
+| POST | `/api/sessions/:id/transcribe` | `{ startTimeSec, durationSec? }` |
+| GET | `/api/sessions/:id/transcriptions` | – |
+| POST | `/api/sessions/:id/stt-language` | `{ language }` |
+
+### 6.6 Scene Fusions und Lore
+
+| Methode | Endpoint | Body |
+| --- | --- | --- |
+| POST | `/api/sessions/:id/scene-fusions` | `{ startTimeSec, endTimeSec, frameIds?, subtitleIds? }` |
+| GET | `/api/sessions/:id/scene-fusions` | – |
+| POST | `/api/sessions/:id/lore` | `{ category, fact, source, referenceIds? }` |
+| GET | `/api/sessions/:id/lore?category=` | – |
+
+`category`: `character`, `location`, `object`, `plot`, `trivia`. `source`: `frame`, `subtitle`, `audio`, `scene-fusion`, `manual`.
+
+### 6.7 Analyse und Gespräch
+
+| Methode | Endpoint | Body |
+| --- | --- | --- |
+| POST | `/api/sessions/:id/analyze` | `{ contentType }` |
+| POST | `/api/sessions/:id/conversation` | – |
+
+`contentType`: `frame`, `subtitle`, `audio`. Nur hier wird die optionale Habitat-Integration genutzt, mit Mock-Fallback.
+
+### 6.8 Socket.IO
+
+Client-Events: `join_session(sessionId)`, `leave_session(sessionId)`.
+
+Server-Events: `frame_captured`, `subtitle_captured`, `memory_created`, `seek_completed`, `scene_fusion_created`, `lore_fact_added`, `transcription_completed`, `frame_analyzed`, `batch_analysis_completed`.
+
+---
+
+## 7. MCP-Tools
+
+| Tool | Argumente | Ergebnis |
+| --- | --- | --- |
+| `start_movie_session` | `movieId`, `title`, `url` | Session-ID |
+| `stop_movie_session` | `sessionId` | Session beendet |
+| `chat_with_movie` | `sessionId`, `question` | Narrator-Antwort |
+| `get_session_context` | `sessionId` | History als JSON |
+
+**Transport**
+
+- SSE: `GET /sse`; Nachrichten an `POST /message` (oder `/sse`). Optional `mcp_soul_name`-Header oder `?soulName=`.
+- Stdio: `node dist/index.js --stdio`
+
+---
+
+## 8. Daten & Speicher
+
+**RAM (geht beim Neustart verloren)**
+
+- Sessions (`APIServer.activeSessions`)
+- Frame-Kontexte, Transkripte, Lore, Scene Fusions (Maps im `Orchestrator`)
+- STT-Cache (SHA-256 → Ergebnis)
+
+**Datei**
+
+- `./data/history/<sessionId>.json` – Vision, Audio, Narration pro Zyklus, nach Video-Zeit sortiert
+- `./data/content.db` – SQLite mit `sessions` und `watched_content`
+- `data/` ist in `.gitignore`
+
+**Abfragen**
+
+```bash
+curl 'http://localhost:34563/api/content?movieId=echo_trading'
+bun -e 'import {Database} from "bun:sqlite"; const db=new Database("./data/content.db"); console.log(db.query("SELECT COUNT(*) AS n FROM watched_content").get())'
 ```
 
 ---
 
-## 9. Konfiguration
+## 9. Fehlerverhalten & Grenzen
 
-### .env Beispiel
-
-```env
-# ===== SERVER =====
-PORT=34563
-NODE_ENV=development
-
-# ===== HABITAT =====
-HABITAT_API_URL=http://localhost:8080
-HABITAT_API_KEY=your-api-key
-USE_REAL_ANALYSIS=false
-
-# ===== PARAKET STT =====
-STT_API_URL=http://localhost:8081
-USE_EXTERNAL_STT=false
-
-# ===== SMOLVLM2 =====
-VLM_API_URL=http://localhost:8082
-USE_EXTERNAL_VLM=false
-```
-
-### Browser-Konfiguration
-
-```typescript
-const config: BrowserMCPConfig = {
-  headless: false,
-  timeout: 30000,
-  userAgent: "Mozilla/5.0...",
-  viewport: { width: 1920, height: 1080 },
-};
-```
+- **Kein Mock-Fallback** für Vision/STT/Narrator. Fehler gehen als HTTP 500 oder als MCP-`isError` zurück.
+- **Kein Key** → `POLLINATIONS_API_KEY fehlt. Setze den Key in der Umgebung.`
+- **DRM** (Netflix, Disney+) → `captureStream()` liefert kein Audio; STT entfällt.
+- **Browser sichtbar**, Timeout 30 s, keine Headless-Option über ENV.
+- **Untertitel** hängen vom Player-DOM ab; manche Player liefern keine.
+- **Lore und Scene Fusions** liegen nur im RAM; gesehener Inhalt liegt in SQLite.
+- **Keine Tests**, kein Auth, kein Rate-Limit.
+- **Python-Worker entfernt.** Namen wie `SmolVLM2Service` und `ParakeetSTTService` sind historisch.
 
 ---
 
 ## 10. Entwicklung
 
-### Scripts
-
-| Script          | Beschreibung                |
-| --------------- | --------------------------- |
-| `npm run build` | TypeScript bauen            |
-| `npm run start` | Server starten (produktion) |
-| `npm run dev`   | Development-Modus           |
-| `npm run watch` | Watch-Mode                  |
-
-### Projektstruktur
-
-```
-movie-mcp-prototype/
-├── src/
-│   ├── index.ts              # Main entry
-│   ├── api/server.ts         # REST API
-│   ├── mcp/server.ts        # MCP Server
-│   ├── orchestrator/index.ts # Orchestrator
-│   ├── browser/integration.ts # Browser MCP
-│   ├── habitat/integration.ts   # Habitat Client
-│   ├── services/
-│   │   ├── audioExtractor.ts  # FFmpeg audio
-│   │   ├── parakeetSTT.ts    # Speech-to-Text
-│   │   └── smolVLM2.ts       # Vision Model
-│   └── types/index.ts        # TypeScript types
-├── docs/                     # Dokumentation
-├── package.json
-├── tsconfig.json
-└── .env.example
+```bash
+bun run dev        # Bun führt src/index.ts direkt aus
+bun run watch      # Neustart bei Änderungen
+bun run build      # tsc → dist/
+bun run start      # bun dist/index.js
+bun run typecheck  # tsc --noEmit
 ```
 
-### Fehlerbehebung
+**Struktur**
 
-**Port bereits belegt:**
+```
+src/
+├── index.ts
+├── api/server.ts
+├── mcp/server.ts
+├── browser/integration.ts
+├── orchestrator/index.ts
+├── bridge/habitatBridge.ts
+├── services/
+│   ├── pollinationsClient.ts
+│   ├── smolVLM2.ts
+│   ├── parakeetSTT.ts
+│   ├── historyLogger.ts
+│   └── contentDatabase.ts
+├── habitat/integration.ts
+└── types/index.ts
+dashboard/    # React + Vite, separat starten
+docs/         # Dokumentation
+```
+
+**Dashboard**
 
 ```bash
-# Alternative Ports ausprobieren
-PORT=34564 npm run start
+cd dashboard && bun install && bun run dev   # http://localhost:5173
 ```
 
-**FFmpeg nicht gefunden:**
+Das Dashboard ruft fest `http://localhost:34563` auf. Der API-Server muss laufen. Der API-Server liefert das Dashboard nicht aus.
 
-- `ffmpeg-static` lädt automatisch
-- Alternativ: FFmpeg systemweit installieren
+**Troubleshooting**
 
-**Browser-Verbindung:**
-
-- Chrome mit DevTools aktivieren: `chrome --remote-debugging-port=9222`
-- Oder neue Instanz starten (headless)
-
----
-
-## Lizenz
-
-GPL-3.0 - Siehe LICENSE Datei.
-
-## Autor
-
-Daddy & Habitat 💕
+| Problem | Lösung |
+| --- | --- |
+| `Port 34563 ist bereits belegt` | Prozess beenden oder `PORT` setzen |
+| Vision/STT schlägt fehl | `POLLINATIONS_API_KEY` prüfen |
+| Kein Video gefunden | Player-Selektor in `browser/integration.ts` prüfen |
+| Kein Audio | DRM-Stream; nur ohne DRM möglich |
+| Browser startet nicht | Chrome auf `:9222` starten oder Puppeteer-Browser zulassen |
